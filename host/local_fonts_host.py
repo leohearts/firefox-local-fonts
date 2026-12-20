@@ -21,10 +21,10 @@ import struct
 import subprocess
 import sys
 
-MAX_CHUNK = 512 * 1024  # 512 KiB raw -> ~683 KiB base64 (< 1 MiB native limit)
+MAX_CHUNK = 720 * 1024  # 720 KiB raw -> ~960 KiB base64 (< 1 MiB native limit)
 ALLOWED_SUFFIXES = {".ttf", ".otf", ".ttc", ".otc"}
 
-_FONT_MAP: dict[str, Path] = {}
+_FONT_MAP: dict[str, tuple[Path, int]] = {}
 
 if sys.platform == "win32":
     import msvcrt
@@ -150,7 +150,7 @@ def _extract_font_faces(path: Path) -> list[dict[str, str]]:
             else:
                 offsets = (0,)
 
-            for off in offsets:
+            for face_index, off in enumerate(offsets):
                 names = _parse_sfnt_face_names(fh, off)
                 family = names.get(16) or names.get(1) or path.stem
                 style = names.get(17) or names.get(2) or "Regular"
@@ -162,6 +162,7 @@ def _extract_font_faces(path: Path) -> list[dict[str, str]]:
                         "style": style,
                         "fullName": full_name,
                         "postscriptName": ps_name,
+                        "faceIndex": face_index,
                     }
                 )
     except OSError:
@@ -197,13 +198,13 @@ def _pick_fc_name(raw: str) -> str:
     return parts[0] if parts else ""
 
 
-def _scan_fonts_fontconfig() -> list[tuple[dict[str, str], Path]] | None:
+def _scan_fonts_fontconfig() -> list[tuple[dict[str, str], Path, int]] | None:
     try:
         proc = subprocess.run(
             [
                 "fc-list",
                 ":scalable=true",
-                "--format=%{family}\t%{style}\t%{fullname}\t%{postscriptname}\t%{file}\n",
+                "--format=%{family}\t%{style}\t%{fullname}\t%{postscriptname}\t%{file}\t%{index}\n",
             ],
             capture_output=True,
             text=True,
@@ -215,12 +216,17 @@ def _scan_fonts_fontconfig() -> list[tuple[dict[str, str], Path]] | None:
     if proc.returncode != 0:
         return None
 
-    items: list[tuple[dict[str, str], Path]] = []
+    items: list[tuple[dict[str, str], Path, int]] = []
     for line in proc.stdout.splitlines():
         cols = line.split("\t")
         if len(cols) < 5:
             continue
         fam_raw, style_raw, full_raw, ps_raw, file_raw = cols[:5]
+        idx_raw = cols[5].strip() if len(cols) >= 6 else "0"
+        try:
+            face_index = max(0, int(idx_raw))
+        except ValueError:
+            face_index = 0
         path = Path(file_raw.strip())
         if path.suffix.lower() not in ALLOWED_SUFFIXES or not path.is_file():
             continue
@@ -237,13 +243,14 @@ def _scan_fonts_fontconfig() -> list[tuple[dict[str, str], Path]] | None:
                     "postscriptName": ps_name,
                 },
                 path,
+                face_index,
             )
         )
     return items
 
 
-def _scan_fonts_dirs() -> list[tuple[dict[str, str], Path]]:
-    items: list[tuple[dict[str, str], Path]] = []
+def _scan_fonts_dirs() -> list[tuple[dict[str, str], Path, int]]:
+    items: list[tuple[dict[str, str], Path, int]] = []
     for root in _default_font_dirs():
         if not root.is_dir():
             continue
@@ -253,7 +260,8 @@ def _scan_fonts_dirs() -> list[tuple[dict[str, str], Path]]:
                 if path.suffix.lower() not in ALLOWED_SUFFIXES:
                     continue
                 for face in _extract_font_faces(path):
-                    items.append((face, path))
+                    face_index = int(face.pop("faceIndex", 0))
+                    items.append((face, path, face_index))
     return items
 
 
@@ -265,40 +273,118 @@ def _scan_fonts() -> list[dict]:
     if raw_items is None:
         raw_items = _scan_fonts_dirs()
 
-    seen: set[tuple[str, str]] = set()
+    seen: set[tuple[str, str, int]] = set()
     fonts: list[dict] = []
-    for meta, path in raw_items:
-        dedup_key = (meta["postscriptName"], str(path))
+    for meta, path, face_index in raw_items:
+        dedup_key = (meta["postscriptName"], str(path), face_index)
         if dedup_key in seen:
             continue
         seen.add(dedup_key)
-        font_id = hashlib.sha256(f"{meta['postscriptName']}\0{path}".encode("utf-8")).hexdigest()[:24]
-        _FONT_MAP[font_id] = path
+        font_id = hashlib.sha256(
+            f"{meta['postscriptName']}\0{path}\0{face_index}".encode("utf-8")
+        ).hexdigest()[:24]
+        _FONT_MAP[font_id] = (path, face_index)
         fonts.append({"id": font_id, **meta})
 
     fonts.sort(key=lambda item: (item["family"].casefold(), item["style"].casefold()))
     return fonts
 
 
-def _read_chunk(font_id: str, offset: int, chunk_size: int) -> dict:
+def _extract_sfnt_face_bytes(path: Path, face_index: int) -> bytes:
+    """Return standalone SFNT bytes for a font file, unpacking one face if TTC/OTC."""
+    with path.open("rb") as fh:
+        magic = fh.read(4)
+        if magic != b"ttcf":
+            fh.seek(0)
+            return fh.read()
+        hdr = fh.read(8)
+        if len(hdr) < 8:
+            fh.seek(0)
+            return fh.read()
+        _major, _minor, num_fonts = struct.unpack(">HHI", hdr)
+        if num_fonts == 0:
+            fh.seek(0)
+            return fh.read()
+        offsets = struct.unpack(f">{num_fonts}I", fh.read(num_fonts * 4))
+        face_offset = offsets[face_index if 0 <= face_index < num_fonts else 0]
+        fh.seek(face_offset)
+        sfnt_hdr = fh.read(12)
+        if len(sfnt_hdr) < 12:
+            fh.seek(0)
+            return fh.read()
+        _ver, num_tables = struct.unpack(">4sH", sfnt_hdr[:6])
+        dir_raw = fh.read(num_tables * 16)
+        tables: list[tuple[bytes, int, int, int]] = []
+        for i in range(num_tables):
+            rec = dir_raw[i * 16 : (i + 1) * 16]
+            tag, chk, off, length = struct.unpack(">4sIII", rec)
+            tables.append((tag, chk, off, length))
+
+        out = bytearray(sfnt_hdr)
+        cur_offset = 12 + num_tables * 16
+        table_blobs: list[bytes] = []
+        for tag, chk, off, length in tables:
+            fh.seek(off)
+            blob = fh.read(length)
+            out.extend(struct.pack(">4sIII", tag, chk, cur_offset, length))
+            pad = (-length) & 3
+            table_blobs.append(blob + (b"\x00" * pad))
+            cur_offset += length + pad
+        for blob in table_blobs:
+            out.extend(blob)
+        return bytes(out)
+
+
+def _get_font_bytes(font_id: str) -> bytes | None:
     if not _FONT_MAP:
         _scan_fonts()
-    path = _FONT_MAP.get(font_id)
-    if path is None or not path.is_file():
+    entry = _FONT_MAP.get(font_id)
+    if entry is None:
+        return None
+    path, face_index = entry
+    if not path.is_file():
+        return None
+    return _extract_sfnt_face_bytes(path, face_index)
+
+
+def _stream_font(font_id: str, stream_id: str, chunk_size: int) -> None:
+    data = _get_font_bytes(font_id)
+    if data is None:
+        _send_msg({"ok": False, "streamId": stream_id, "eof": True, "error": "Font not found"})
+        return
+    size = len(data)
+    step = max(1, min(MAX_CHUNK, int(chunk_size or MAX_CHUNK)))
+    if size == 0:
+        _send_msg({"ok": True, "streamId": stream_id, "data": "", "size": 0, "eof": True})
+        return
+    for offset in range(0, size, step):
+        end = min(size, offset + step)
+        _send_msg(
+            {
+                "ok": True,
+                "streamId": stream_id,
+                "data": base64.b64encode(data[offset:end]).decode("ascii"),
+                "size": size,
+                "eof": end >= size,
+            }
+        )
+
+
+def _read_chunk(font_id: str, offset: int, chunk_size: int) -> dict:
+    data = _get_font_bytes(font_id)
+    if data is None:
         return {"ok": False, "error": "Font not found"}
-    size = path.stat().st_size
+    size = len(data)
     offset = max(0, int(offset))
     length = max(1, min(MAX_CHUNK, int(chunk_size or MAX_CHUNK)))
-    with path.open("rb") as fh:
-        fh.seek(offset)
-        data = fh.read(length)
+    chunk = data[offset : offset + length]
     return {
         "ok": True,
-        "data": base64.b64encode(data).decode("ascii"),
+        "data": base64.b64encode(chunk).decode("ascii"),
         "offset": offset,
-        "nextOffset": offset + len(data),
+        "nextOffset": offset + len(chunk),
         "size": size,
-        "eof": offset + len(data) >= size,
+        "eof": offset + len(chunk) >= size,
     }
 
 
@@ -311,6 +397,12 @@ def main() -> None:
             op = msg.get("op")
             if op == "list":
                 _send_msg({"ok": True, "fonts": _scan_fonts()})
+            elif op == "stream":
+                _stream_font(
+                    str(msg.get("id", "")),
+                    str(msg.get("streamId", "")),
+                    int(msg.get("chunkSize", MAX_CHUNK)),
+                )
             elif op == "read":
                 _send_msg(
                     _read_chunk(

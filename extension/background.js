@@ -4,6 +4,17 @@ const STORAGE_KEY = "originPermissions";
 let nativePort = null;
 let pendingHostReq = null;
 const hostQueue = [];
+let nextStreamId = 1;
+
+function decodeBase64ToBytes(b64) {
+  const binary = atob(b64);
+  const len = binary.length;
+  const out = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
 
 // Pending permission prompts keyed by origin: { resolvers: [], windowId }
 const pendingPrompts = new Map();
@@ -14,12 +25,28 @@ function ensurePort() {
   if (nativePort) return nativePort;
   nativePort = browser.runtime.connectNative(HOST_NAME);
   nativePort.onMessage.addListener((msg) => {
-    if (pendingHostReq) {
-      const req = pendingHostReq;
-      pendingHostReq = null;
-      req.resolve(msg);
-      pumpHostQueue();
+    if (!pendingHostReq) return;
+    const req = pendingHostReq;
+    if (req.isStream) {
+      if (!msg.ok) {
+        pendingHostReq = null;
+        req.resolve({ ok: false, error: msg.error || "Failed to stream font" });
+        pumpHostQueue();
+        return;
+      }
+      if (msg.data) {
+        req.chunks.push(decodeBase64ToBytes(msg.data));
+      }
+      if (msg.eof) {
+        pendingHostReq = null;
+        req.resolve({ ok: true, chunks: req.chunks, size: msg.size || 0 });
+        pumpHostQueue();
+      }
+      return;
     }
+    pendingHostReq = null;
+    req.resolve(msg);
+    pumpHostQueue();
   });
   nativePort.onDisconnect.addListener(() => {
     const err = browser.runtime.lastError?.message || "Native host disconnected";
@@ -49,9 +76,9 @@ function pumpHostQueue() {
   }
 }
 
-function callNative(payload) {
+function callNative(payload, isStream = false) {
   return new Promise((resolve, reject) => {
-    hostQueue.push({ payload, resolve, reject });
+    hostQueue.push({ payload, isStream, chunks: isStream ? [] : null, resolve, reject });
     pumpHostQueue();
   });
 }
@@ -173,6 +200,33 @@ browser.runtime.onMessage.addListener((msg, sender) => {
         sessionGrants.get(tabId).add(origin);
       }
       return await callNative({ op: "list" });
+    })();
+  }
+
+  if (msg.type === "LFA_STREAM_FONT") {
+    const origin = msg.origin;
+    const tabId = sender.tab?.id ?? null;
+    return (async () => {
+      const perms = await getPermissions();
+      const allowed =
+        perms[origin] === "allow" || (tabId != null && sessionGrants.get(tabId)?.has(origin));
+      if (!allowed) {
+        return {
+          ok: false,
+          denied: true,
+          error: browser.i18n?.getMessage("errReadUnauthorized") || "Not authorized to read local font files.",
+        };
+      }
+      const streamId = `s${nextStreamId++}`;
+      return await callNative(
+        {
+          op: "stream",
+          id: msg.id,
+          streamId,
+          chunkSize: 720 * 1024,
+        },
+        true
+      );
     })();
   }
 

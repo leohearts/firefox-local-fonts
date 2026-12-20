@@ -22,8 +22,8 @@ window.addEventListener("message", (event) => {
   const forward =
     action === "query"
       ? { type: "LFA_QUERY_FONTS", origin }
-      : action === "readChunk"
-      ? { type: "LFA_READ_FONT_CHUNK", origin, ...payload }
+      : action === "streamFont"
+      ? { type: "LFA_STREAM_FONT", origin, ...payload }
       : null;
 
   if (!forward) return;
@@ -31,7 +31,12 @@ window.addEventListener("message", (event) => {
   browser.runtime
     .sendMessage(forward)
     .then((response) => {
-      window.postMessage({ channel: RES_EVENT, id, response }, origin);
+      if (response && response.ok && Array.isArray(response.chunks)) {
+        const buffers = response.chunks.map((c) => c.buffer);
+        window.postMessage({ channel: RES_EVENT, id, response }, origin, buffers);
+      } else {
+        window.postMessage({ channel: RES_EVENT, id, response }, origin);
+      }
     })
     .catch((err) => {
       window.postMessage(

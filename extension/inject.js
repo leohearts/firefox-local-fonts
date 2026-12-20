@@ -31,21 +31,11 @@
   }
 
   async function fetchFontBlob(fontId) {
-    const chunks = [];
-    let offset = 0;
-    while (true) {
-      const res = await requestBridge("readChunk", { id: fontId, offset, chunkSize: 512 * 1024 });
-      if (!res || !res.ok) {
-        throw new DOMException(res?.error || "Failed to read font blob", "NotReadableError");
-      }
-      const binary = atob(res.data);
-      const arr = new Uint8Array(binary.length);
-      for (let i = 0; i < binary.length; i++) arr[i] = binary.charCodeAt(i);
-      chunks.push(arr);
-      if (res.eof) break;
-      offset = res.nextOffset;
+    const res = await requestBridge("streamFont", { id: fontId });
+    if (!res || !res.ok || !Array.isArray(res.chunks)) {
+      throw new DOMException(res?.error || "Failed to read font blob", "NotReadableError");
     }
-    return new Blob(chunks, { type: "font/sfnt" });
+    return new Blob(res.chunks, { type: "font/sfnt" });
   }
 
   window.queryLocalFonts = async function queryLocalFonts(options = {}) {
