@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""Native Messaging host for Firefox Local Font Access API polyfill.
+"""Cross-platform Native Messaging host for Local Font Access Bridge (Firefox).
 
-Enumerates local scalable fonts via fontconfig (fc-list) and serves font bytes
-in 512 KiB base64 chunks so large CJK fonts stay within Firefox's 1 MiB limit.
-Only font paths discovered by fc-list are ever readable.
+Supports Linux, macOS, and Windows using only the Python 3 standard library:
+- Linux: enumerates scalable fonts via fontconfig (fc-list), with filesystem fallback.
+- macOS / Windows: scans standard system and user font directories and parses
+  SFNT/TTC `name` tables directly in pure Python.
+
+Only font paths discovered during enumeration are readable, and font bytes are
+streamed in 512 KiB base64 chunks to stay within Firefox's 1 MiB message limit.
 """
 
 from __future__ import annotations
@@ -21,6 +25,12 @@ MAX_CHUNK = 512 * 1024  # 512 KiB raw -> ~683 KiB base64 (< 1 MiB native limit)
 ALLOWED_SUFFIXES = {".ttf", ".otf", ".ttc", ".otc"}
 
 _FONT_MAP: dict[str, Path] = {}
+
+if sys.platform == "win32":
+    import msvcrt
+
+    msvcrt.setmode(sys.stdin.fileno(), os.O_BINARY)
+    msvcrt.setmode(sys.stdout.fileno(), os.O_BINARY)
 
 
 def _read_msg() -> dict | None:
@@ -43,34 +53,169 @@ def _send_msg(obj: dict) -> None:
     sys.stdout.buffer.flush()
 
 
-def _pick_name(raw: str) -> str:
+def _parse_sfnt_face_names(fh, face_offset: int) -> dict[int, str]:
+    """Parse SFNT `name` table records for one font face."""
+    fh.seek(face_offset)
+    header = fh.read(12)
+    if len(header) < 12:
+        return {}
+    sfnt_version, num_tables = struct.unpack(">4sH", header[:6])
+    if sfnt_version not in (b"\x00\x01\x00\x00", b"OTTO", b"true", b"typ1"):
+        return {}
+    if num_tables > 256:
+        return {}
+
+    name_offset = None
+    name_length = 0
+    table_dir = fh.read(num_tables * 16)
+    for i in range(0, len(table_dir), 16):
+        if i + 16 > len(table_dir):
+            break
+        tag, _chk, offset, length = struct.unpack(">4sIII", table_dir[i : i + 16])
+        if tag == b"name":
+            name_offset = offset
+            name_length = length
+            break
+
+    if name_offset is None or name_length < 6 or name_length > 4 * 1024 * 1024:
+        return {}
+
+    fh.seek(name_offset)
+    table = fh.read(name_length)
+    if len(table) < 6:
+        return {}
+    _fmt, count, string_offset = struct.unpack(">HHH", table[:6])
+
+    # Keep highest-priority decoded string per nameID:
+    # priority 3 = Windows Unicode EN-US, 2 = Windows/Unicode UTF-16BE, 1 = Mac Roman
+    best: dict[int, tuple[int, str]] = {}
+    wanted_ids = {1, 2, 4, 6, 16, 17}
+    for i in range(count):
+        rec_off = 6 + i * 12
+        if rec_off + 12 > len(table):
+            break
+        platform_id, encoding_id, lang_id, name_id, length, str_off = struct.unpack(
+            ">HHHHHH", table[rec_off : rec_off + 12]
+        )
+        if name_id not in wanted_ids or length == 0:
+            continue
+        start = string_offset + str_off
+        end = start + length
+        if end > len(table):
+            continue
+        raw = table[start:end]
+        text = ""
+        prio = 0
+        if platform_id == 3 and encoding_id in (1, 10):
+            try:
+                text = raw.decode("utf-16-be")
+                prio = 3 if lang_id == 0x0409 else 2
+            except UnicodeDecodeError:
+                continue
+        elif platform_id == 0:
+            try:
+                text = raw.decode("utf-16-be")
+                prio = 2
+            except UnicodeDecodeError:
+                continue
+        elif platform_id == 1 and encoding_id == 0:
+            try:
+                text = raw.decode("mac_roman")
+                prio = 1
+            except UnicodeDecodeError:
+                continue
+        text = text.replace("\x00", "").strip()
+        if not text:
+            continue
+        prev = best.get(name_id)
+        if prev is None or prio > prev[0]:
+            best[name_id] = (prio, text)
+    return {k: v[1] for k, v in best.items()}
+
+
+def _extract_font_faces(path: Path) -> list[dict[str, str]]:
+    """Extract metadata for all faces inside a TTF/OTF/TTC/OTC file."""
+    faces: list[dict[str, str]] = []
+    try:
+        with path.open("rb") as fh:
+            magic = fh.read(4)
+            if magic == b"ttcf":
+                hdr = fh.read(8)
+                if len(hdr) < 8:
+                    return []
+                _major, _minor, num_fonts = struct.unpack(">HHI", hdr)
+                num_fonts = min(num_fonts, 64)
+                offsets_raw = fh.read(num_fonts * 4)
+                offsets = struct.unpack(f">{len(offsets_raw) // 4}I", offsets_raw)
+            else:
+                offsets = (0,)
+
+            for off in offsets:
+                names = _parse_sfnt_face_names(fh, off)
+                family = names.get(16) or names.get(1) or path.stem
+                style = names.get(17) or names.get(2) or "Regular"
+                full_name = names.get(4) or f"{family} {style}".strip()
+                ps_name = names.get(6) or f"{family}-{style}".replace(" ", "")
+                faces.append(
+                    {
+                        "family": family,
+                        "style": style,
+                        "fullName": full_name,
+                        "postscriptName": ps_name,
+                    }
+                )
+    except OSError:
+        return []
+    return faces
+
+
+def _default_font_dirs() -> list[Path]:
+    home = Path.home()
+    if sys.platform == "darwin":
+        return [
+            Path("/System/Library/Fonts"),
+            Path("/Library/Fonts"),
+            home / "Library" / "Fonts",
+        ]
+    if sys.platform == "win32":
+        windir = Path(os.environ.get("WINDIR", r"C:\Windows"))
+        local = os.environ.get("LOCALAPPDATA")
+        dirs = [windir / "Fonts"]
+        if local:
+            dirs.append(Path(local) / "Microsoft" / "Windows" / "Fonts")
+        return dirs
+    return [
+        home / ".local" / "share" / "fonts",
+        home / ".fonts",
+        Path("/usr/local/share/fonts"),
+        Path("/usr/share/fonts"),
+    ]
+
+
+def _pick_fc_name(raw: str) -> str:
     parts = [p.strip() for p in raw.split(",") if p.strip()]
-    if not parts:
-        return ""
-    for p in parts:
-        if any("\u4e00" <= ch <= "\u9fff" for ch in p):
-            return p
-    return parts[0]
+    return parts[0] if parts else ""
 
 
-def _scan_fonts() -> list[dict]:
-    _FONT_MAP.clear()
-    proc = subprocess.run(
-        [
-            "fc-list",
-            ":scalable=true",
-            "--format=%{family}\t%{style}\t%{fullname}\t%{postscriptname}\t%{file}\n",
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=10,
-    )
+def _scan_fonts_fontconfig() -> list[tuple[dict[str, str], Path]] | None:
+    try:
+        proc = subprocess.run(
+            [
+                "fc-list",
+                ":scalable=true",
+                "--format=%{family}\t%{style}\t%{fullname}\t%{postscriptname}\t%{file}\n",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
     if proc.returncode != 0:
-        raise RuntimeError(f"fc-list failed: {proc.stderr.strip()}")
+        return None
 
-    seen: set[tuple[str, str]] = set()
-    fonts: list[dict] = []
+    items: list[tuple[dict[str, str], Path]] = []
     for line in proc.stdout.splitlines():
         cols = line.split("\t")
         if len(cols) < 5:
@@ -79,25 +224,58 @@ def _scan_fonts() -> list[dict]:
         path = Path(file_raw.strip())
         if path.suffix.lower() not in ALLOWED_SUFFIXES or not path.is_file():
             continue
-        family = _pick_name(fam_raw) or path.stem
-        style = _pick_name(style_raw) or "Regular"
-        full_name = _pick_name(full_raw) or f"{family} {style}".strip()
-        ps_name = (ps_raw.split(",")[0].strip() if ps_raw else "") or f"{family}-{style}".replace(" ", "")
-        dedup_key = (ps_name, str(path))
+        family = _pick_fc_name(fam_raw) or path.stem
+        style = _pick_fc_name(style_raw) or "Regular"
+        full_name = _pick_fc_name(full_raw) or f"{family} {style}".strip()
+        ps_name = _pick_fc_name(ps_raw) or f"{family}-{style}".replace(" ", "")
+        items.append(
+            (
+                {
+                    "family": family,
+                    "style": style,
+                    "fullName": full_name,
+                    "postscriptName": ps_name,
+                },
+                path,
+            )
+        )
+    return items
+
+
+def _scan_fonts_dirs() -> list[tuple[dict[str, str], Path]]:
+    items: list[tuple[dict[str, str], Path]] = []
+    for root in _default_font_dirs():
+        if not root.is_dir():
+            continue
+        for dirpath, _dirnames, filenames in os.walk(root):
+            for name in filenames:
+                path = Path(dirpath) / name
+                if path.suffix.lower() not in ALLOWED_SUFFIXES:
+                    continue
+                for face in _extract_font_faces(path):
+                    items.append((face, path))
+    return items
+
+
+def _scan_fonts() -> list[dict]:
+    _FONT_MAP.clear()
+    raw_items = None
+    if sys.platform.startswith("linux"):
+        raw_items = _scan_fonts_fontconfig()
+    if raw_items is None:
+        raw_items = _scan_fonts_dirs()
+
+    seen: set[tuple[str, str]] = set()
+    fonts: list[dict] = []
+    for meta, path in raw_items:
+        dedup_key = (meta["postscriptName"], str(path))
         if dedup_key in seen:
             continue
         seen.add(dedup_key)
-        font_id = hashlib.sha256(f"{ps_name}\0{path}".encode("utf-8")).hexdigest()[:24]
+        font_id = hashlib.sha256(f"{meta['postscriptName']}\0{path}".encode("utf-8")).hexdigest()[:24]
         _FONT_MAP[font_id] = path
-        fonts.append(
-            {
-                "id": font_id,
-                "family": family,
-                "style": style,
-                "fullName": full_name,
-                "postscriptName": ps_name,
-            }
-        )
+        fonts.append({"id": font_id, **meta})
+
     fonts.sort(key=lambda item: (item["family"].casefold(), item["style"].casefold()))
     return fonts
 
@@ -142,7 +320,7 @@ def main() -> None:
                     )
                 )
             elif op == "ping":
-                _send_msg({"ok": True, "pid": os.getpid()})
+                _send_msg({"ok": True, "pid": os.getpid(), "platform": sys.platform})
             else:
                 _send_msg({"ok": False, "error": f"Unknown op: {op}"})
         except Exception as exc:

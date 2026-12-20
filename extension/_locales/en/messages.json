@@ -1,0 +1,68 @@
+{
+  "extName": {
+    "message": "Local Font Access Bridge",
+    "description": "Extension name."
+  },
+  "extDescription": {
+    "message": "Provides window.queryLocalFonts() (Local Font Access API) in Firefox with per-origin permission management.",
+    "description": "Extension description."
+  },
+  "actionTitle": {
+    "message": "Local Font Access Permissions",
+    "description": "Browser action tooltip."
+  },
+  "promptTitle": {
+    "message": "Local Font Access Request"
+  },
+  "promptHeading": {
+    "message": "Allow access to local fonts?"
+  },
+  "promptDescription": {
+    "message": "This site is requesting access to your installed fonts and font files. You can change or revoke this permission anytime from the extension icon."
+  },
+  "btnAlwaysAllow": {
+    "message": "Always Allow"
+  },
+  "btnAllowOnce": {
+    "message": "Allow Once"
+  },
+  "btnDeny": {
+    "message": "Deny"
+  },
+  "btnReset": {
+    "message": "Reset"
+  },
+  "popupTitle": {
+    "message": "Local Font Access Permissions"
+  },
+  "sectionCurrentSite": {
+    "message": "Current Site"
+  },
+  "sectionSavedSites": {
+    "message": "Saved Site Permissions"
+  },
+  "emptyPermissions": {
+    "message": "No saved site permissions yet."
+  },
+  "statusAllow": {
+    "message": "Allowed"
+  },
+  "statusDeny": {
+    "message": "Denied"
+  },
+  "actionSwitchToDeny": {
+    "message": "Deny"
+  },
+  "actionSwitchToAllow": {
+    "message": "Allow"
+  },
+  "tooltipRemoveSite": {
+    "message": "Remove permission for this site"
+  },
+  "errPermissionDenied": {
+    "message": "User denied local font access permission."
+  },
+  "errReadUnauthorized": {
+    "message": "Not authorized to read local font files."
+  }
+}

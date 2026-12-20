@@ -1,8 +1,8 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>本机字体访问权限请求</title>
+  <title data-i18n="promptTitle">Local Font Access Request</title>
   <style>
     body {
       margin: 0;
@@ -40,13 +40,13 @@
   </style>
 </head>
 <body>
-  <h2>允许访问本机字体？</h2>
+  <h2 data-i18n="promptHeading">Allow access to local fonts?</h2>
   <div id="originBox" class="origin"></div>
-  <div class="desc">该网站请求读取你设备上已安装的字体列表及字体文件，你可以在扩展图标中随时撤销或修改授权。</div>
+  <div class="desc" data-i18n="promptDescription">This site is requesting access to your installed fonts and font files. You can change or revoke this permission anytime from the extension icon.</div>
   <div class="actions">
-    <button id="btnDeny" class="danger">拒绝</button>
-    <button id="btnOnce">仅本次允许</button>
-    <button id="btnAllow" class="primary">始终允许</button>
+    <button id="btnDeny" class="danger" data-i18n="btnDeny">Deny</button>
+    <button id="btnOnce" data-i18n="btnAllowOnce">Allow Once</button>
+    <button id="btnAllow" class="primary" data-i18n="btnAlwaysAllow">Always Allow</button>
   </div>
   <script src="prompt.js"></script>
 </body>

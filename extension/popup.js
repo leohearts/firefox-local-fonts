@@ -1,3 +1,16 @@
+function t(key, fallback = "") {
+  return browser.i18n?.getMessage(key) || fallback || key;
+}
+
+document.querySelectorAll("[data-i18n]").forEach((el) => {
+  const msg = t(el.dataset.i18n, el.textContent);
+  if (el.tagName === "TITLE") {
+    document.title = msg;
+  } else {
+    el.textContent = msg;
+  }
+});
+
 let currentOrigin = "";
 
 async function refresh() {
@@ -18,7 +31,7 @@ async function refresh() {
   if (entries.length === 0) {
     const empty = document.createElement("div");
     empty.className = "empty";
-    empty.textContent = "暂无已保存的站点权限。";
+    empty.textContent = t("emptyPermissions", "No saved site permissions yet.");
     list.appendChild(empty);
     return;
   }
@@ -34,10 +47,14 @@ async function refresh() {
 
     const badge = document.createElement("span");
     badge.className = `badge ${decision}`;
-    badge.textContent = decision === "allow" ? "允许" : "拒绝";
+    badge.textContent =
+      decision === "allow" ? t("statusAllow", "Allowed") : t("statusDeny", "Denied");
 
     const toggleBtn = document.createElement("button");
-    toggleBtn.textContent = decision === "allow" ? "改拒绝" : "改允许";
+    toggleBtn.textContent =
+      decision === "allow"
+        ? t("actionSwitchToDeny", "Deny")
+        : t("actionSwitchToAllow", "Allow");
     toggleBtn.addEventListener("click", async () => {
       await browser.runtime.sendMessage({
         type: "LFA_SET_PERMISSION",
@@ -49,7 +66,7 @@ async function refresh() {
 
     const delBtn = document.createElement("button");
     delBtn.textContent = "×";
-    delBtn.title = "清除此站点权限";
+    delBtn.title = t("tooltipRemoveSite", "Remove permission for this site");
     delBtn.addEventListener("click", async () => {
       await browser.runtime.sendMessage({
         type: "LFA_SET_PERMISSION",
@@ -66,17 +83,29 @@ async function refresh() {
 
 document.getElementById("curAllow").addEventListener("click", async () => {
   if (!currentOrigin) return;
-  await browser.runtime.sendMessage({ type: "LFA_SET_PERMISSION", origin: currentOrigin, decision: "allow" });
+  await browser.runtime.sendMessage({
+    type: "LFA_SET_PERMISSION",
+    origin: currentOrigin,
+    decision: "allow",
+  });
   refresh();
 });
 document.getElementById("curDeny").addEventListener("click", async () => {
   if (!currentOrigin) return;
-  await browser.runtime.sendMessage({ type: "LFA_SET_PERMISSION", origin: currentOrigin, decision: "deny" });
+  await browser.runtime.sendMessage({
+    type: "LFA_SET_PERMISSION",
+    origin: currentOrigin,
+    decision: "deny",
+  });
   refresh();
 });
 document.getElementById("curClear").addEventListener("click", async () => {
   if (!currentOrigin) return;
-  await browser.runtime.sendMessage({ type: "LFA_SET_PERMISSION", origin: currentOrigin, decision: null });
+  await browser.runtime.sendMessage({
+    type: "LFA_SET_PERMISSION",
+    origin: currentOrigin,
+    decision: null,
+  });
   refresh();
 });
 

@@ -162,7 +162,11 @@ browser.runtime.onMessage.addListener((msg, sender) => {
     return (async () => {
       const allowed = await checkOrPromptPermission(origin, tabId);
       if (!allowed) {
-        return { ok: false, denied: true, error: "用户拒绝了本机字体访问权限。" };
+        return {
+          ok: false,
+          denied: true,
+          error: browser.i18n?.getMessage("errPermissionDenied") || "User denied local font access permission.",
+        };
       }
       if (tabId != null) {
         if (!sessionGrants.has(tabId)) sessionGrants.set(tabId, new Set());
@@ -180,7 +184,11 @@ browser.runtime.onMessage.addListener((msg, sender) => {
       const allowed =
         perms[origin] === "allow" || (tabId != null && sessionGrants.get(tabId)?.has(origin));
       if (!allowed) {
-        return { ok: false, denied: true, error: "无权读取本机字体文件。" };
+        return {
+          ok: false,
+          denied: true,
+          error: browser.i18n?.getMessage("errReadUnauthorized") || "Not authorized to read local font files.",
+        };
       }
       return await callNative({
         op: "read",

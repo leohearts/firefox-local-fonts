@@ -1,0 +1,68 @@
+{
+  "extName": {
+    "message": "Local Font Access Bridge",
+    "description": "扩展名称"
+  },
+  "extDescription": {
+    "message": "在 Firefox 中提供 window.queryLocalFonts()（本机字体访问 API），支持按站点权限管理。",
+    "description": "扩展描述"
+  },
+  "actionTitle": {
+    "message": "本机字体权限管理",
+    "description": "工具栏按钮提示"
+  },
+  "promptTitle": {
+    "message": "本机字体访问权限请求"
+  },
+  "promptHeading": {
+    "message": "允许访问本机字体？"
+  },
+  "promptDescription": {
+    "message": "该网站请求读取你设备上已安装的字体列表及字体文件，你可以随时在扩展图标中修改或撤销授权。"
+  },
+  "btnAlwaysAllow": {
+    "message": "始终允许"
+  },
+  "btnAllowOnce": {
+    "message": "仅本次允许"
+  },
+  "btnDeny": {
+    "message": "拒绝"
+  },
+  "btnReset": {
+    "message": "重置询问"
+  },
+  "popupTitle": {
+    "message": "本机字体访问权限"
+  },
+  "sectionCurrentSite": {
+    "message": "当前网站"
+  },
+  "sectionSavedSites": {
+    "message": "已保存的站点权限"
+  },
+  "emptyPermissions": {
+    "message": "暂无已保存的站点权限。"
+  },
+  "statusAllow": {
+    "message": "允许"
+  },
+  "statusDeny": {
+    "message": "拒绝"
+  },
+  "actionSwitchToDeny": {
+    "message": "改拒绝"
+  },
+  "actionSwitchToAllow": {
+    "message": "改允许"
+  },
+  "tooltipRemoveSite": {
+    "message": "清除此站点权限"
+  },
+  "errPermissionDenied": {
+    "message": "用户拒绝了本机字体访问权限。"
+  },
+  "errReadUnauthorized": {
+    "message": "无权读取本机字体文件。"
+  }
+}
