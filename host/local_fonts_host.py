@@ -15,6 +15,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import locale as py_locale
 import os
 from pathlib import Path
 import struct
@@ -24,7 +25,66 @@ import sys
 MAX_CHUNK = 720 * 1024  # 720 KiB raw -> ~960 KiB base64 (< 1 MiB native limit)
 ALLOWED_SUFFIXES = {".ttf", ".otf", ".ttc", ".otc"}
 
+_LOCALE_TO_LCID: dict[str, int] = {
+    "en-us": 0x0409,
+    "en-gb": 0x0809,
+    "zh-cn": 0x0804,
+    "zh-sg": 0x1004,
+    "zh-tw": 0x0404,
+    "zh-hk": 0x0C04,
+    "zh-mo": 0x1404,
+    "ja": 0x0411,
+    "ja-jp": 0x0411,
+    "ko": 0x0412,
+    "ko-kr": 0x0412,
+    "de": 0x0407,
+    "de-de": 0x0407,
+    "fr": 0x040C,
+    "fr-fr": 0x040C,
+    "es": 0x0C0A,
+    "es-es": 0x0C0A,
+    "pt-br": 0x0416,
+    "pt-pt": 0x0816,
+    "ru": 0x0419,
+    "ru-ru": 0x0419,
+}
+
+_PRIMARY_LCIDS: dict[str, set[int]] = {
+    "en": {0x0409, 0x0809, 0x0C09, 0x1009},
+    "zh": {0x0804, 0x0404, 0x0C04, 0x1004, 0x1404},
+    "ja": {0x0411},
+    "ko": {0x0412},
+    "de": {0x0407, 0x0807, 0x0C07},
+    "fr": {0x040C, 0x080C, 0x0C0C},
+    "es": {0x0C0A, 0x040A, 0x080A},
+    "pt": {0x0416, 0x0816},
+    "ru": {0x0419},
+}
+
 _FONT_MAP: dict[str, tuple[Path, int]] = {}
+
+
+def _normalize_locale(raw: str | None) -> str:
+    tag = (raw or "").strip()
+    if not tag:
+        for env_key in ("LC_ALL", "LC_MESSAGES", "LANG"):
+            val = os.environ.get(env_key, "").strip()
+            if val and val.upper() not in ("C", "POSIX"):
+                tag = val
+                break
+    if not tag:
+        try:
+            tag = py_locale.getlocale()[0] or ""
+        except Exception:
+            tag = ""
+    tag = tag.split(".")[0].split("@")[0].strip().replace("_", "-").lower()
+    if tag in ("", "c", "posix"):
+        return "en-us"
+    if tag == "zh-hans":
+        return "zh-cn"
+    if tag == "zh-hant":
+        return "zh-tw"
+    return tag
 
 if sys.platform == "win32":
     import msvcrt
@@ -53,8 +113,8 @@ def _send_msg(obj: dict) -> None:
     sys.stdout.buffer.flush()
 
 
-def _parse_sfnt_face_names(fh, face_offset: int) -> dict[int, str]:
-    """Parse SFNT `name` table records for one font face."""
+def _parse_sfnt_face_names(fh, face_offset: int, target_locale: str = "en-us") -> dict[int, str]:
+    """Parse SFNT `name` table records for one font face, localized to target_locale."""
     fh.seek(face_offset)
     header = fh.read(12)
     if len(header) < 12:
@@ -86,8 +146,11 @@ def _parse_sfnt_face_names(fh, face_offset: int) -> dict[int, str]:
         return {}
     _fmt, count, string_offset = struct.unpack(">HHH", table[:6])
 
-    # Keep highest-priority decoded string per nameID:
-    # priority 3 = Windows Unicode EN-US, 2 = Windows/Unicode UTF-16BE, 1 = Mac Roman
+    primary = target_locale.split("-")[0]
+    exact_lcid = _LOCALE_TO_LCID.get(target_locale) or _LOCALE_TO_LCID.get(primary)
+    primary_lcids = _PRIMARY_LCIDS.get(primary, set())
+
+    # Keep highest-priority decoded string per nameID.
     best: dict[int, tuple[int, str]] = {}
     wanted_ids = {1, 2, 4, 6, 16, 17}
     for i in range(count):
@@ -109,9 +172,18 @@ def _parse_sfnt_face_names(fh, face_offset: int) -> dict[int, str]:
         if platform_id == 3 and encoding_id in (1, 10):
             try:
                 text = raw.decode("utf-16-be")
-                prio = 3 if lang_id == 0x0409 else 2
             except UnicodeDecodeError:
                 continue
+            if name_id == 6:
+                prio = 5 if lang_id == 0x0409 else 2
+            elif exact_lcid is not None and lang_id == exact_lcid:
+                prio = 5
+            elif lang_id in primary_lcids:
+                prio = 4
+            elif lang_id == 0x0409:
+                prio = 3
+            else:
+                prio = 2
         elif platform_id == 0:
             try:
                 text = raw.decode("utf-16-be")
@@ -133,7 +205,7 @@ def _parse_sfnt_face_names(fh, face_offset: int) -> dict[int, str]:
     return {k: v[1] for k, v in best.items()}
 
 
-def _extract_font_faces(path: Path) -> list[dict[str, str]]:
+def _extract_font_faces(path: Path, target_locale: str = "en-us") -> list[dict[str, str]]:
     """Extract metadata for all faces inside a TTF/OTF/TTC/OTC file."""
     faces: list[dict[str, str]] = []
     try:
@@ -151,7 +223,7 @@ def _extract_font_faces(path: Path) -> list[dict[str, str]]:
                 offsets = (0,)
 
             for face_index, off in enumerate(offsets):
-                names = _parse_sfnt_face_names(fh, off)
+                names = _parse_sfnt_face_names(fh, off, target_locale)
                 family = names.get(16) or names.get(1) or path.stem
                 style = names.get(17) or names.get(2) or "Regular"
                 full_name = names.get(4) or f"{family} {style}".strip()
@@ -198,13 +270,37 @@ def _pick_fc_name(raw: str) -> str:
     return parts[0] if parts else ""
 
 
-def _scan_fonts_fontconfig() -> list[tuple[dict[str, str], Path, int]] | None:
+def _pick_fc_localized_name(names_raw: str, langs_raw: str, target_locale: str) -> str:
+    names = [p.strip() for p in names_raw.split(",")]
+    langs = [p.strip().lower().replace("_", "-") for p in langs_raw.split(",")] if langs_raw else []
+    pairs = [
+        (name, langs[i] if i < len(langs) else "")
+        for i, name in enumerate(names)
+        if name
+    ]
+    if not pairs:
+        return ""
+
+    primary = target_locale.split("-")[0]
+    for name, lang in pairs:
+        if lang == target_locale:
+            return name
+    for name, lang in pairs:
+        if lang and lang.split("-")[0] == primary:
+            return name
+    for name, lang in pairs:
+        if lang == "en" or lang.startswith("en-"):
+            return name
+    return pairs[0][0]
+
+
+def _scan_fonts_fontconfig(target_locale: str) -> list[tuple[dict[str, str], Path, int]] | None:
     try:
         proc = subprocess.run(
             [
                 "fc-list",
                 ":scalable=true",
-                "--format=%{family}\t%{style}\t%{fullname}\t%{postscriptname}\t%{file}\t%{index}\n",
+                "--format=%{family}\t%{familylang}\t%{style}\t%{fullname}\t%{fullnamelang}\t%{postscriptname}\t%{file}\t%{index}\n",
             ],
             capture_output=True,
             text=True,
@@ -219,10 +315,10 @@ def _scan_fonts_fontconfig() -> list[tuple[dict[str, str], Path, int]] | None:
     items: list[tuple[dict[str, str], Path, int]] = []
     for line in proc.stdout.splitlines():
         cols = line.split("\t")
-        if len(cols) < 5:
+        if len(cols) < 7:
             continue
-        fam_raw, style_raw, full_raw, ps_raw, file_raw = cols[:5]
-        idx_raw = cols[5].strip() if len(cols) >= 6 else "0"
+        fam_raw, fam_lang, style_raw, full_raw, full_lang, ps_raw, file_raw = cols[:7]
+        idx_raw = cols[7].strip() if len(cols) >= 8 else "0"
         try:
             face_index = max(0, int(idx_raw))
         except ValueError:
@@ -230,9 +326,9 @@ def _scan_fonts_fontconfig() -> list[tuple[dict[str, str], Path, int]] | None:
         path = Path(file_raw.strip())
         if path.suffix.lower() not in ALLOWED_SUFFIXES or not path.is_file():
             continue
-        family = _pick_fc_name(fam_raw) or path.stem
+        family = _pick_fc_localized_name(fam_raw, fam_lang, target_locale) or path.stem
         style = _pick_fc_name(style_raw) or "Regular"
-        full_name = _pick_fc_name(full_raw) or f"{family} {style}".strip()
+        full_name = _pick_fc_localized_name(full_raw, full_lang, target_locale) or f"{family} {style}".strip()
         ps_name = _pick_fc_name(ps_raw) or f"{family}-{style}".replace(" ", "")
         items.append(
             (
@@ -249,7 +345,7 @@ def _scan_fonts_fontconfig() -> list[tuple[dict[str, str], Path, int]] | None:
     return items
 
 
-def _scan_fonts_dirs() -> list[tuple[dict[str, str], Path, int]]:
+def _scan_fonts_dirs(target_locale: str) -> list[tuple[dict[str, str], Path, int]]:
     items: list[tuple[dict[str, str], Path, int]] = []
     for root in _default_font_dirs():
         if not root.is_dir():
@@ -259,19 +355,20 @@ def _scan_fonts_dirs() -> list[tuple[dict[str, str], Path, int]]:
                 path = Path(dirpath) / name
                 if path.suffix.lower() not in ALLOWED_SUFFIXES:
                     continue
-                for face in _extract_font_faces(path):
+                for face in _extract_font_faces(path, target_locale):
                     face_index = int(face.pop("faceIndex", 0))
                     items.append((face, path, face_index))
     return items
 
 
-def _scan_fonts() -> list[dict]:
+def _scan_fonts(locale_hint: str | None = None) -> list[dict]:
     _FONT_MAP.clear()
+    target_locale = _normalize_locale(locale_hint)
     raw_items = None
     if sys.platform.startswith("linux"):
-        raw_items = _scan_fonts_fontconfig()
+        raw_items = _scan_fonts_fontconfig(target_locale)
     if raw_items is None:
-        raw_items = _scan_fonts_dirs()
+        raw_items = _scan_fonts_dirs(target_locale)
 
     seen: set[tuple[str, str, int]] = set()
     fonts: list[dict] = []
@@ -396,7 +493,7 @@ def main() -> None:
         try:
             op = msg.get("op")
             if op == "list":
-                _send_msg({"ok": True, "fonts": _scan_fonts()})
+                _send_msg({"ok": True, "fonts": _scan_fonts(msg.get("locale"))})
             elif op == "stream":
                 _stream_font(
                     str(msg.get("id", "")),

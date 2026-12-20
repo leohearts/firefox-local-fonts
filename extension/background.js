@@ -199,7 +199,8 @@ browser.runtime.onMessage.addListener((msg, sender) => {
         if (!sessionGrants.has(tabId)) sessionGrants.set(tabId, new Set());
         sessionGrants.get(tabId).add(origin);
       }
-      return await callNative({ op: "list" });
+      const locale = browser.i18n?.getUILanguage?.() || "";
+      return await callNative({ op: "list", locale });
     })();
   }
 
