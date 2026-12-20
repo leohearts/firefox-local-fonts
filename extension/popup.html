@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>本机字体权限管理</title>
+  <style>
+    body {
+      margin: 0;
+      padding: 12px 14px;
+      width: 340px;
+      font-family: system-ui, -apple-system, sans-serif;
+      font-size: 13px;
+      color: #182a39;
+      background: #f5f8fa;
+    }
+    h3 { margin: 0 0 8px; font-size: 14px; }
+    .card {
+      background: #ffffff;
+      border: 1px solid #d7e1e7;
+      border-radius: 8px;
+      padding: 10px 12px;
+      margin-bottom: 10px;
+    }
+    .eyebrow {
+      font-size: 11px;
+      font-weight: 700;
+      color: #5a727d;
+      margin-bottom: 6px;
+    }
+    .origin {
+      font-family: monospace;
+      font-size: 12px;
+      word-break: break-all;
+      margin-bottom: 6px;
+    }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .btns { display: flex; gap: 4px; }
+    button {
+      padding: 4px 8px;
+      border-radius: 5px;
+      border: 1px solid #cbd7df;
+      background: #ffffff;
+      color: #182a39;
+      cursor: pointer;
+      font-size: 11px;
+    }
+    button.active-allow { background: #e7f3ef; border-color: #12776d; color: #12776d; font-weight: 700; }
+    button.active-deny { background: #fff0e8; border-color: #b54534; color: #b54534; font-weight: 700; }
+    .list { display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow-y: auto; }
+    .item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 6px 8px;
+      background: #f8fbfc;
+      border: 1px solid #e1e9ee;
+      border-radius: 6px;
+    }
+    .item-origin {
+      font-family: monospace;
+      font-size: 11px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      flex: 1;
+    }
+    .badge {
+      font-size: 11px;
+      padding: 2px 6px;
+      border-radius: 999px;
+      font-weight: 600;
+    }
+    .badge.allow { background: #e7f3ef; color: #12776d; }
+    .badge.deny { background: #fff0e8; color: #b54534; }
+    .empty { color: #7a8d97; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <h3>本机字体访问权限</h3>
+  <div id="currentCard" class="card" style="display:none;">
+    <div class="eyebrow">当前网站</div>
+    <div id="currentOrigin" class="origin"></div>
+    <div class="btns">
+      <button id="curAllow">始终允许</button>
+      <button id="curDeny">拒绝</button>
+      <button id="curClear">重置询问</button>
+    </div>
+  </div>
+  <div class="card">
+    <div class="eyebrow">已保存的站点权限</div>
+    <div id="permList" class="list"></div>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>
