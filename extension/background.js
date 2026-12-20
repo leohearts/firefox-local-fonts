@@ -1,5 +1,6 @@
 const HOST_NAME = "local_font_access_bridge";
 const STORAGE_KEY = "originPermissions";
+const LOCALE_KEY = "localeOverride";
 
 let nativePort = null;
 let pendingHostReq = null;
@@ -48,8 +49,8 @@ function ensurePort() {
     req.resolve(msg);
     pumpHostQueue();
   });
-  nativePort.onDisconnect.addListener(() => {
-    const err = browser.runtime.lastError?.message || "Native host disconnected";
+  nativePort.onDisconnect.addListener((port) => {
+    const err = port?.error?.message || browser.runtime.lastError?.message || "Native host disconnected";
     nativePort = null;
     if (pendingHostReq) {
       const req = pendingHostReq;
@@ -86,6 +87,17 @@ function callNative(payload, isStream = false) {
 async function getPermissions() {
   const res = await browser.storage.local.get(STORAGE_KEY);
   return res[STORAGE_KEY] || {};
+}
+
+async function getLocaleOverride() {
+  const res = await browser.storage.local.get(LOCALE_KEY);
+  return typeof res[LOCALE_KEY] === "string" ? res[LOCALE_KEY] : "";
+}
+
+async function setLocaleOverride(locale) {
+  const clean = typeof locale === "string" ? locale.trim() : "";
+  await browser.storage.local.set({ [LOCALE_KEY]: clean });
+  return clean;
 }
 
 async function setOriginPermission(origin, decision) {
@@ -171,9 +183,17 @@ browser.runtime.onMessage.addListener((msg, sender) => {
     })();
   }
 
-  // Popup permission management API
+  // Popup permission & settings management API
   if (msg.type === "LFA_GET_PERMISSIONS") {
-    return getPermissions().then((permissions) => ({ ok: true, permissions }));
+    return Promise.all([getPermissions(), getLocaleOverride()]).then(
+      ([permissions, localeOverride]) => ({ ok: true, permissions, localeOverride })
+    );
+  }
+  if (msg.type === "LFA_SET_LOCALE_OVERRIDE") {
+    return setLocaleOverride(msg.locale).then((localeOverride) => ({
+      ok: true,
+      localeOverride,
+    }));
   }
   if (msg.type === "LFA_SET_PERMISSION") {
     return setOriginPermission(msg.origin, msg.decision).then((permissions) => ({
@@ -199,7 +219,8 @@ browser.runtime.onMessage.addListener((msg, sender) => {
         if (!sessionGrants.has(tabId)) sessionGrants.set(tabId, new Set());
         sessionGrants.get(tabId).add(origin);
       }
-      const locale = browser.i18n?.getUILanguage?.() || "";
+      const override = await getLocaleOverride();
+      const locale = override || browser.i18n?.getUILanguage?.() || "";
       return await callNative({ op: "list", locale });
     })();
   }

@@ -16,6 +16,10 @@ let currentOrigin = "";
 async function refresh() {
   const res = await browser.runtime.sendMessage({ type: "LFA_GET_PERMISSIONS" });
   const perms = res?.permissions || {};
+  const localeSel = document.getElementById("localeSelect");
+  if (localeSel) {
+    localeSel.value = res?.localeOverride || "";
+  }
 
   if (currentOrigin) {
     document.getElementById("currentCard").style.display = "block";
@@ -107,6 +111,13 @@ document.getElementById("curClear").addEventListener("click", async () => {
     decision: null,
   });
   refresh();
+});
+
+document.getElementById("localeSelect").addEventListener("change", async (e) => {
+  await browser.runtime.sendMessage({
+    type: "LFA_SET_LOCALE_OVERRIDE",
+    locale: e.target.value,
+  });
 });
 
 browser.tabs

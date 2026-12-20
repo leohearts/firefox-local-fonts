@@ -64,5 +64,14 @@
   },
   "errReadUnauthorized": {
     "message": "无权读取本机字体文件。"
+  },
+  "sectionFontLocale": {
+    "message": "字体名称语言"
+  },
+  "localeAuto": {
+    "message": "自动（跟随浏览器语言）"
+  },
+  "localeHint": {
+    "message": "覆盖用于匹配本地化字体族名的语言（如英文浏览器下显示中文名）。"
   }
 }
